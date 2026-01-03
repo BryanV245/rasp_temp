@@ -4,38 +4,70 @@ from dotenv import load_dotenv
 import os
 
 from pydantic import BaseModel, ValidationError, Field, confloat
+import pymysql
 
 load_dotenv()
 API_KEY = os.getenv("API_KEY")
 
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_NAME = os.getenv("DB_NAME", "bme_db")
+DB_USER = os.getenv("DB_USER", "bme_user")
+DB_PASS = os.getenv("DB_PASS", "")
+
 app = Flask(__name__)
 
 class BMEReading(BaseModel):
-    temp_c: confloat(ge=-40, le=85)          # typical BME280 range
+    temp_c: confloat(ge=-40, le=85)
     humidity_pct: confloat(ge=0, le=100)
-    pressure_hpa: confloat(ge=300, le=1100)  # sane atmospheric range
+    pressure_hpa: confloat(ge=300, le=1100)
     ts: float = Field(..., gt=0)
+
+def get_conn():
+    return pymysql.connect(
+        host=DB_HOST,
+        user=DB_USER,
+        password=DB_PASS,
+        database=DB_NAME,
+        autocommit=True,
+        cursorclass=pymysql.cursors.DictCursor,
+    )
 
 @app.post("/bme280")
 def bme280():
-    # 1) API key check
+    # 1) API key
     key = request.headers.get("X-API-Key")
     if not API_KEY or key != API_KEY:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
 
-    # 2) Parse JSON
+    # 2) JSON
     payload = request.get_json(silent=True)
     if payload is None:
         return jsonify({"ok": False, "error": "invalid_json"}), 400
 
-    # 3) Validate with Pydantic
+    # 3) Validate
     try:
         reading = BMEReading.model_validate(payload)
     except ValidationError as e:
         return jsonify({"ok": False, "error": "validation_error", "details": e.errors()}), 400
 
-    # 4) Use validated data
-    print(f"[{datetime.now().isoformat(timespec='seconds')}] {reading.model_dump()}")
+    data = reading.model_dump()
+
+    # 4) Insert into MySQL
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO readings (ts, temp_c, humidity_pct, pressure_hpa)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (data["ts"], data["temp_c"], data["humidity_pct"], data["pressure_hpa"]),
+            )
+        conn.close()
+    except Exception as e:
+        return jsonify({"ok": False, "error": "db_error", "details": str(e)}), 500
+
+    print(f"[{datetime.now().isoformat(timespec='seconds')}] inserted {data}")
     return jsonify(ok=True)
 
 if __name__ == "__main__":
