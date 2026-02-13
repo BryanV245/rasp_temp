@@ -15,7 +15,10 @@ DB_NAME = os.getenv("DB_NAME", "bme_db")
 DB_USER = os.getenv("DB_USER", "bme_user")
 DB_PASS = os.getenv("DB_PASS", "")
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    static_folder="../client/dist",
+    static_url_path="")
 
 CORS(app, resources={
     r"/readings/*": {"origins": ["http://localhost:5173", "http://127.0.0.1:5173"]},
@@ -37,6 +40,17 @@ def get_conn():
         autocommit=True,
         cursorclass=pymysql.cursors.DictCursor,
     )
+
+@app.route("/rasp_temp/", defaults={"path": ""})
+@app.route("/rasp_temp/<path:path>")
+def serve_frontend(path):
+    # If the requested path is a real file in dist, serve it.
+    full_path = os.path.join(app.static_folder, path)
+    if path and os.path.exists(full_path):
+        return app.send_static_file(path)
+    # Otherwise serve index.html for SPA routes
+    return app.send_static_file("index.html")
+
 
 @app.get("/readings/latest")
 def readings_latest():
