@@ -1,4 +1,5 @@
 from flask import Flask, request, jsonify
+from flask_cors import CORS
 from datetime import datetime
 from dotenv import load_dotenv
 import os
@@ -16,6 +17,11 @@ DB_PASS = os.getenv("DB_PASS", "")
 
 app = Flask(__name__)
 
+CORS(app, resources={
+    r"/readings/*": {"origins": ["http://localhost:5173", "http://127.0.0.1:5173"]},
+})
+
+
 class BMEReading(BaseModel):
     temp_c: confloat(ge=-40, le=85)
     humidity_pct: confloat(ge=0, le=100)
@@ -31,6 +37,58 @@ def get_conn():
         autocommit=True,
         cursorclass=pymysql.cursors.DictCursor,
     )
+
+@app.get("/readings/latest")
+def readings_latest():
+    limit = request.args.get("limit", default=50, type=int)
+    limit = max(1, min(limit, 1000))  # clamp 1..1000
+
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, created_at, ts, temp_c, humidity_pct, pressure_hpa
+                FROM readings
+                ORDER BY id DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+        conn.close()
+    except Exception as e:
+        return jsonify({"ok": False, "error": "db_error", "details": str(e)}), 500
+
+    # return ascending so charts plot left->right naturally
+    rows.reverse()
+    return jsonify({"ok": True, "count": len(rows), "rows": rows})
+
+
+@app.get("/readings/range")
+def readings_range():
+    minutes = request.args.get("minutes", default=60, type=int)
+    minutes = max(1, min(minutes, 7 * 24 * 60))  # clamp 1 minute .. 7 days
+
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, created_at, ts, temp_c, humidity_pct, pressure_hpa
+                FROM readings
+                WHERE created_at >= NOW() - INTERVAL %s MINUTE
+                ORDER BY id ASC
+                """,
+                (minutes,),
+            )
+            rows = cur.fetchall()
+        conn.close()
+    except Exception as e:
+        return jsonify({"ok": False, "error": "db_error", "details": str(e)}), 500
+
+    return jsonify({"ok": True, "count": len(rows), "rows": rows})
+
 
 @app.post("/bme280")
 def bme280():
@@ -71,4 +129,4 @@ def bme280():
     return jsonify(ok=True)
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=5000, debug = True)
